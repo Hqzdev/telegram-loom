@@ -19,6 +19,19 @@ final class TextKitEditorBridgeTests: XCTestCase {
         return (editor, view, window)
     }
 
+    func testMarkedTextCommitsThroughTheViewAfterAnEmoji() {
+        let (editor, view, _) = makeEditor()
+        editor.setAttributedText(NSAttributedString(string: "🌱x!"))
+        view.setMarkedText(NSAttributedString(string: "はな"), selectedRange: NSRange(location: 1, length: 1), replacementRange: NSRange(location: 2, length: 1))
+        XCTAssertTrue(view.hasMarkedText())
+        XCTAssertEqual(view.markedRange(), NSRange(location: 2, length: 2))
+        XCTAssertEqual(view.selectedRange(), NSRange(location: 3, length: 1))
+        view.insertText("花", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(editor.string, "🌱花!")
+        XCTAssertFalse(view.hasMarkedText())
+        XCTAssertEqual(view.selectedRange(), NSRange(location: 3, length: 0))
+    }
+
     func testEditMenuActionsReachTheEditorThroughTheResponderChain() throws {
         let (editor, view, _) = makeEditor()
         let pasteboard = NSPasteboard(name: NSPasteboard.Name("loom.textkit.bridge.\(UUID().uuidString)"))

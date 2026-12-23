@@ -1,18 +1,12 @@
 import AppKit
 import LoomCore
 
-public protocol LoomDocumentTextInput: AnyObject {
-    var selection: NSRange { get }
-    var markedRange: NSRange { get }
+public protocol LoomDocumentTextInput: LoomDocumentEditing {
     var markedAttributes: [NSAttributedString.Key] { get }
     var undoManager: UndoManager? { get }
     var accessibility: LoomEditorAccessibility { get }
-    func insert(_ text: String, replacing range: NSRange)
-    func mark(_ text: String, selecting selection: NSRange, replacing range: NSRange)
-    func unmark()
     func substring(in proposedRange: NSRange) -> (text: NSAttributedString, range: NSRange)?
     func rect(for proposedRange: NSRange) -> (rect: NSRect, range: NSRange)?
-    func index(at point: NSPoint) -> Int
     func setAccessibilityLabel(_ label: String?)
     func accessibilitySelect(_ range: NSRange)
     func accessibilityRange(at point: NSPoint) -> NSRange
@@ -84,24 +78,20 @@ extension LoomView: NSTextInputClient, NSUserInterfaceValidations {
         documentTextInput?.menu(for: event) ?? super.menu(for: event)
     }
 
+    private var documentInput: LoomDocumentInput { LoomDocumentInput(editor: documentTextInput) }
+
     public func insertText(_ string: Any, replacementRange: NSRange) {
-        guard let text = Self.inputText(string) else { return }
-        documentTextInput?.insert(text, replacing: replacementRange)
+        documentInput.insert(string, replacing: replacementRange)
     }
 
     public func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        guard let text = Self.inputText(string) else { return }
-        documentTextInput?.mark(text, selecting: selectedRange, replacing: replacementRange)
-    }
-
-    private static func inputText(_ raw: Any) -> String? {
-        (raw as? String) ?? (raw as? NSAttributedString)?.string
+        documentInput.mark(string, selecting: selectedRange, replacing: replacementRange)
     }
 
     public func unmarkText() { documentTextInput?.unmark() }
-    public func hasMarkedText() -> Bool { markedRange().location != NSNotFound }
-    public func markedRange() -> NSRange { documentTextInput?.markedRange ?? NSRange(location: NSNotFound, length: 0) }
-    public func selectedRange() -> NSRange { documentTextInput?.selection ?? NSRange(location: NSNotFound, length: 0) }
+    public func hasMarkedText() -> Bool { documentInput.hasMarkedText }
+    public func markedRange() -> NSRange { documentInput.markedRange }
+    public func selectedRange() -> NSRange { documentInput.selection }
     public func validAttributesForMarkedText() -> [NSAttributedString.Key] { documentTextInput?.markedAttributes ?? [] }
 
     public func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
@@ -117,9 +107,10 @@ extension LoomView: NSTextInputClient, NSUserInterfaceValidations {
     }
 
     public func characterIndex(for screenPoint: NSPoint) -> Int {
-        guard let documentTextInput else { return NSNotFound }
-        guard let window else { return documentTextInput.selection.location }
-        return documentTextInput.index(at: convert(window.convertPoint(fromScreen: screenPoint), from: nil))
+        documentInput.characterIndex {
+            guard let window else { return nil }
+            return convert(window.convertPoint(fromScreen: screenPoint), from: nil)
+        }
     }
 
     public override func doCommand(by selector: Selector) {
