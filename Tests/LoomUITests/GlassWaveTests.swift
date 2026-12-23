@@ -17,8 +17,8 @@ final class GlassWaveTests: XCTestCase {
     }
 
     override func tearDown() {
-        GlassWaveLayer.isActive = LoomGlassWaveObservation.isActive
-        GlassWaveLayer.reducesMotion = LoomGlassWaveObservation.reducesMotion
+        GlassWaveLayer.isActive = { NSApp?.isActive ?? false }
+        GlassWaveLayer.reducesMotion = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
         LoomGlassWaves.enabled = { LoomControlLens.enabled() }
         LoomFrameClock.assumeVisible = false
         super.tearDown()
@@ -332,7 +332,7 @@ final class GlassWaveTests: XCTestCase {
             NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
             NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         }
-        withExtendedLifetime(LoomGlassWaveObservation.observeSystem { count += 1 }) {
+        withExtendedLifetime(LoomGlassWaveObservation { count += 1 }) {
             notify()
             XCTAssertEqual(count, 3)
         }

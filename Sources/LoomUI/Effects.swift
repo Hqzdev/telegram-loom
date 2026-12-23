@@ -1,4 +1,4 @@
-import AVFoundation
+import Foundation
 import LoomCore
 
 final class LoomGradientLayer: CAGradientLayer {
@@ -112,8 +112,8 @@ public enum LoomEffects {
         return layer
     }
 
-    public static func videoLayer() -> AVSampleBufferDisplayLayer {
-        let layer = AVSampleBufferDisplayLayer()
+    public static func videoLayer() -> LoomVideoLayer {
+        let layer = LoomVideoLayer()
         layer.delegate = LoomActionlessDelegate.shared
         return layer
     }
@@ -128,18 +128,7 @@ public enum LoomEffects {
     }
 
     static func rotation3D(_ v: Value) -> CATransform3D? {
-        let angle = number(field(v, "value") ?? field(v, "angle") ?? v) ?? 0
-        guard angle != 0 else { return nil }
-        let axis = (field(v, "axis")?.text ?? "y").lowercased()
-        let perspective = number(field(v, "perspective")) ?? 500
-        var t = CATransform3DIdentity
-        if perspective > 0 { t.m34 = -1 / perspective }
-        let r = angle * .pi / 180
-        switch axis {
-        case "x": return CATransform3DRotate(t, r, 1, 0, 0)
-        case "z": return CATransform3DRotate(t, r, 0, 0, 1)
-        default: return CATransform3DRotate(t, r, 0, 1, 0)
-        }
+        LoomRotation3D(v).map { CATransform3D($0.transform) }
     }
 
     static func unitPoint(_ v: Value?) -> CGPoint? {
@@ -614,7 +603,7 @@ extension Renderer {
                 rgb = items.map { LoomWallpaperGradient.rgb(theme.color(ColorRef($0), default: "clear")) }
                 wallpaperColors = (items, rgb)
             }
-            LoomWallpaperGradient.apply(layer, rgb: rgb, phase: g["phase"]?.asInt ?? themePhase, duration: LoomEffects.number(g["duration"]) ?? 0.5)
+            LoomWallpaperGradient.apply(layer, rgb: rgb, phase: g["phase"]?.asInt ?? themePhase, duration: min(Double(LoomEffects.number(g["duration"]) ?? 0.5), limits.duration))
         } else {
             if layer.contents != nil {
                 layer.contents = nil
@@ -1018,13 +1007,13 @@ extension Renderer {
             return
         }
         if let image = image {
-            if case let .record(record) = mask, let (scale, center) = slicedMaskGeometry(record, image: image) {
+            if case let .record(record) = mask, let sliced = LoomSlicedMaskGeometry(record, width: image.width, height: image.height) {
                 let m = (l.mask as? LoomSlicedImageMask) ?? slicedMasks.popLast() ?? LoomSlicedImageMask()
                 if m.anchorPoint != .zero { m.anchorPoint = .zero }
                 if m.frame != bounds { m.frame = bounds }
-                if m.contentsScale != scale { m.contentsScale = scale }
+                if m.contentsScale != sliced.scale { m.contentsScale = sliced.scale }
                 if m.contentsGravity != .resize { m.contentsGravity = .resize }
-                if m.contentsCenter != center { m.contentsCenter = center }
+                if m.contentsCenter != sliced.center { m.contentsCenter = sliced.center }
                 if (m.contents as AnyObject?) !== image { m.contents = image }
                 if l.mask !== m { l.mask = m }
                 if let owner = l as? LoomLayer {
@@ -1041,39 +1030,11 @@ extension Renderer {
         }
         let m = (l.mask as? LoomPathLayer) ?? LoomPathLayer()
         m.frame = bounds
-        let b = CGRect(origin: .zero, size: bounds.size)
-        let r = shape == "circle" ? b.insetBy(dx: max(0, (b.width - b.height) / 2), dy: max(0, (b.height - b.width) / 2)) : b
-        let radius = min(r.width, r.height) / 2
-        let path = CGPath(roundedRect: r, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        let outline = LoomShapeMaskGeometry(circle: shape == "circle", in: bounds.size)
+        let path = CGPath(roundedRect: outline.frame, cornerWidth: outline.radius, cornerHeight: outline.radius, transform: nil)
         if l is LoomCaptureMask { m.path = path } else { setPath(m, path) }
         m.fillColor = LoomTheme.rgb(0)
         l.mask = m
-    }
-
-    private func slicedMaskGeometry(_ record: LoomRecord, image: CGImage) -> (CGFloat, CGRect)? {
-        guard let mode = record["slice"]?.asString else { return nil }
-        let scale: CGFloat
-        switch record["assetScale"] {
-        case let .int(value)?: scale = CGFloat(value)
-        case let .double(value)?: scale = CGFloat(value)
-        default: return nil
-        }
-        guard scale.isFinite, scale > 0 else { return nil }
-        let parts = mode.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-        guard parts.count == 2, parts[0] == "slice" else { return nil }
-        let fields = parts[1].split(whereSeparator: { $0.isWhitespace || $0 == "," })
-        guard fields.count == 4 else { return nil }
-        let values = fields.compactMap { Double($0) }.map { CGFloat($0) }
-        guard values.count == 4, values.allSatisfy({ $0.isFinite && $0 >= 0 }) else { return nil }
-        let size = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
-        guard size.width.isFinite, size.width > 0, size.height.isFinite, size.height > 0 else { return nil }
-        let horizontalCaps = values[1] + values[3], verticalCaps = values[0] + values[2]
-        guard horizontalCaps == 0 || horizontalCaps + 1 <= size.width,
-              verticalCaps == 0 || verticalCaps + 1 <= size.height else { return nil }
-        let insets = NSEdgeInsets(top: values[0], left: values[1], bottom: values[2], right: values[3])
-        let center = LoomImageTransform.contentsCenter(insets, imageSize: size)
-        guard center.width > 0, center.height > 0 else { return nil }
-        return (scale, center)
     }
 
     func recycleCaptureMask(_ l: CALayer) {

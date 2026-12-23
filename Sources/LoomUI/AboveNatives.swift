@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import LoomCore
 
 final class LoomRaisedAnchor {
@@ -25,59 +25,9 @@ final class LoomRaisedAnchor {
 
 final class LoomScrollRaisedLayer: CALayer {}
 
-final class LoomRaisedView: NSView {
-    enum Plane { case below, overMedia, above }
-    let plane: Plane
-    weak var owner: LoomView?
-    weak var scroll: Element?
-    weak var space: CALayer?
-    let content = CALayer()
-
-    init(frame frameRect: NSRect, plane: Plane = .above) {
-        self.plane = plane
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layerContentsRedrawPolicy = .never
-        if plane != .overMedia { layer?.masksToBounds = true }
-        if plane == .below {
-            autoresizingMask = [.width, .height]
-            layer?.zPosition = LoomView.belowPlaneZ
-        }
-        content.anchorPoint = .zero
-        content.actions = ["bounds": NSNull(), "position": NSNull(), "sublayers": NSNull()]
-        layer?.addSublayer(content)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var isFlipped: Bool { true }
-    override var wantsUpdateLayer: Bool { true }
-    override func updateLayer() {}
-    override func isAccessibilityElement() -> Bool { false }
-    override func accessibilityChildren() -> [Any]? { plane == .below ? nil : super.accessibilityChildren() }
-    override func menu(for event: NSEvent) -> NSMenu? { plane == .below ? nil : super.menu(for: event) }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        guard plane != .below, let owner, !isHidden else { return nil }
-        if plane == .overMedia {
-            guard let scroll else { return nil }
-            return owner.renderer.scrollRaisedHit(convert(point, from: superview), scroll: scroll) ? owner : nil
-        }
-        if let v = super.hitTest(point), v !== self { return v }
-        let p = convert(point, from: superview)
-        return owner.renderer.raisedHit(p, in: content) ? owner : nil
-    }
-
-    func fit(_ bounds: CGRect) {
-        if frame != bounds { frame = bounds }
-        let inner = CGRect(origin: .zero, size: bounds.size)
-        if content.frame != inner {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            content.frame = inner
-            CATransaction.commit()
-        }
-    }
+extension LoomView: LoomRaisedOwner {
+    package func takesRaisedPress(at point: CGPoint, in content: CALayer) -> Bool { renderer.raisedHit(point, in: content) }
+    package func takesRaisedPress(at point: CGPoint, over scroll: Element) -> Bool { renderer.scrollRaisedHit(point, scroll: scroll) }
 }
 
 extension Renderer {
@@ -370,7 +320,12 @@ extension Renderer {
 }
 
 extension LoomView {
-    static let belowPlaneZ: CGFloat = -1000
+    static let belowPlaneZ = LoomRaisedView.belowPlaneZ
+
+    public func mountedMediaDocument(for scroll: Element) -> LoomMediaDocumentView? {
+        guard let container = mediaContainers[ObjectIdentifier(scroll)], container.superview === self else { return nil }
+        return container.document
+    }
 
     func raisedLayerHost(forLift: Bool = false, below: Bool = false) -> LoomRaisedView {
         if !forLift, let view = below ? belowView : raisedView { return view }
@@ -422,18 +377,7 @@ extension LoomView {
         restack(v, below: lift)
     }
 
-    private func restack(_ view: NSView, below ceiling: NSView?) {
-        let views = subviews
-        guard let index = views.firstIndex(of: view) else { return }
-        let limit = ceiling.flatMap { views.firstIndex(of: $0) }
-        guard ceiling == nil || limit != nil, let move = LoomScrollPlane.move(from: index, below: limit, count: views.count) else { return }
-        switch move {
-        case let .below(neighbour): addSubview(view, positioned: .below, relativeTo: views[neighbour])
-        case .top: addSubview(view, positioned: .above, relativeTo: nil)
-        }
-    }
-
-    func raisedParent(for e: Element) -> NSView? {
+    func raisedParent(for e: Element) -> LoomRaisedView? {
         guard !renderer.raised.isEmpty, raisedView != nil || !scrollRaisedViews.isEmpty else { return nil }
         var p: Element? = e
         while let x = p {
@@ -483,7 +427,7 @@ extension LoomView {
         }
     }
 
-    private func keepAboveNatives(_ c: NSView) {
+    private func keepAboveNatives(_ c: LoomMediaScrollContainer) {
         restack(c, below: raisedView.flatMap { $0.superview === self ? $0 : nil } ?? reorder?.lift?.host)
     }
 

@@ -10,10 +10,7 @@ typealias LoomLayerCopy = LoomCaptureTree<CALayer, LoomCapturedProperties>
 
 extension LoomLayerCopy {
     static func filtersAlpha(_ layer: CALayer) -> Bool {
-        LoomElementCapturePlan.shouldFilterAlpha(
-            hasMorphology: (layer as? LoomLayer)?.surface?.morphology != nil,
-            anySublayerFilters: (layer.sublayers ?? []).contains { filtersAlpha($0) }
-        )
+        LoomElementCapturePlan.filtersAlpha(layer) { ($0 as? LoomLayer)?.surface?.morphology != nil }
     }
 
     convenience init?(_ layer: CALayer, presentation: Bool, limit: LoomLayerCopyLimit? = nil) {
@@ -72,13 +69,9 @@ struct LoomCapturedProperties {
     }
 
     private static func drawn(_ layer: CALayer) -> CGImage? {
-        let scale = layer.contentsScale
-        let (width, height) = LoomCaptureCanvasGeometry.pixelSize(boundsSize: layer.bounds.size, scale: scale)
-        guard LoomShaderTextureSpec.valid(width, height), let ctx = LoomShaderState.context(width, height) else { return nil }
-        ctx.translateBy(x: 0, y: CGFloat(height))
-        ctx.scaleBy(x: scale, y: -scale)
-        let originOffset = LoomElementCapturePlan.drawOriginOffset(bounds: layer.bounds)
-        ctx.translateBy(x: originOffset.x, y: originOffset.y)
+        let canvas = LoomCaptureCanvas(covering: layer.bounds.size, scale: layer.contentsScale)
+        guard LoomShaderTextureSpec.valid(canvas.width, canvas.height), let ctx = LoomShaderState.context(canvas.width, canvas.height) else { return nil }
+        ctx.concatenate(canvas.transform(for: layer.bounds))
         layer.draw(in: ctx)
         return ctx.makeImage()
     }
@@ -111,7 +104,6 @@ private final class LoomCapturedGradient: CAGradientLayer {
 enum LoomElementCapture {
     static let idle = LoomCaptureRendererCache<CARenderer>.idle
     private static var cache = LoomCaptureRendererCache<CARenderer>()
-    private static var release: DispatchWorkItem?
     static var renderersMade: Int { cache.renderersMade }
 
     private static func renderer(_ texture: MTLTexture, device: MTLDevice, queue: MTLCommandQueue) -> CARenderer {
@@ -124,13 +116,8 @@ enum LoomElementCapture {
     }
 
     static func releaseRenderer(on worker: DispatchQueue, after delay: Double = idle) {
-        release?.cancel()
-        let item = DispatchWorkItem {
-            cache.clear()
-            release = nil
-        }
-        release = item
-        worker.asyncAfter(deadline: .now() + delay, execute: item)
+        let request = cache.requestRelease()
+        worker.asyncAfter(deadline: .now() + delay) { cache.release(request) }
     }
 
     static func clearedTexture(width: Int, height: Int, mipmapped: Bool, device: MTLDevice, queue: MTLCommandQueue) -> MTLTexture? {
@@ -154,10 +141,11 @@ enum LoomElementCapture {
         let renderer = renderer(texture, device: device, queue: queue)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        let layout = LoomCaptureCanvas(width: width, height: height, scale: scale)
         let canvas = LoomShaderSource()
         canvas.anchorPoint = .zero
-        canvas.frame = LoomElementCapturePlan.canvasFrame(pixelWidth: width, pixelHeight: height)
-        canvas.sublayerTransform = CATransform3DScale(CATransform3DMakeTranslation(0, CGFloat(height), 0), scale, -scale, 1)
+        canvas.frame = layout.frame
+        canvas.sublayerTransform = CATransform3DMakeAffineTransform(layout.transform)
         let root = copy.make()
         root.anchorPoint = .zero
         root.position = .zero
@@ -166,7 +154,7 @@ enum LoomElementCapture {
         root.isHidden = false
         let holder = LoomShaderSource()
         holder.anchorPoint = .zero
-        holder.frame = LoomCaptureCanvasGeometry.holderFrame(pixelWidth: width, pixelHeight: height, scale: scale)
+        holder.frame = layout.holder
         holder.isGeometryFlipped = true
         holder.addSublayer(root)
         canvas.addSublayer(holder)

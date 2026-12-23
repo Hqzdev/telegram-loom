@@ -1,15 +1,251 @@
 import AppKit
 import LoomCore
+import LoomCoreAnimation
+import LoomGeometry
 @_exported import QuartzCore
 
 extension NSResponder: LoomFocusTarget {}
 extension NSView: LoomHost {
     public var childHosts: [LoomHost] { subviews }
 }
+extension NSView: LoomKeyframeTarget {
+    public func applyKeyframes(_ k: LoomKeyframes, _ options: LoomKeyframeMirrorOptions, completion: (() -> Void)?) {
+        if layer == nil { wantsLayer = true }
+        guard let layer else { return }
+        LoomKeyframeMirroring.apply(k, to: layer, flippedParent: superview?.isFlipped ?? false, flipped: isFlipped, options, completion: completion)
+    }
+
+    public func removeKeyframes() {
+        if let layer { LoomKeyframeMirroring.remove(from: layer) }
+    }
+}
 extension NSWindow: LoomHostWindow {
     public var focusTarget: LoomFocusTarget? { firstResponder }
 }
 extension CALayer: LoomHostLayer {}
+
+package protocol LoomSlotField: AnyObject {
+    var onScroll: ((NSEvent) -> Void)? { get }
+    func mouseDown(at point: CGPoint)
+    func mouseUp(at point: CGPoint)
+    func accessibilityChildren(parent: Any) -> [Any]
+}
+
+package final class LoomNativeContainerView: NSView {
+    let content: NSView?
+    var resized: ((CGSize) -> Void)?
+    var moved: ((Bool) -> Void)?
+    package fileprivate(set) weak var surface: LoomPresentationSlot?
+    private var mounted: LoomPresentationSlot?
+
+    package override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        mounted = LoomSlotMount.kept(inParent: superview != nil, surface, retained: surface?.retainWhilePresented == true)
+    }
+
+    package override func mouseMoved(with event: NSEvent) {
+        if let surface { surface.moved?(event) } else { super.mouseMoved(with: event) }
+    }
+
+    package override func mouseEntered(with event: NSEvent) {
+        if let surface { surface.moved?(event) } else { super.mouseEntered(with: event) }
+    }
+
+    package override func mouseExited(with event: NSEvent) {
+        if let surface { surface.exited?(event) } else { super.mouseExited(with: event) }
+    }
+
+    package override func cursorUpdate(with event: NSEvent) {
+        if let cursor = surface?.cursor { cursor() } else { super.cursorUpdate(with: event) }
+    }
+
+    package override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        mounted = LoomSlotMount.kept(mounted, inWindow: window != nil, surface, retained: surface?.retainWhilePresented == true)
+        moved?(true)
+    }
+    package override func setFrameOrigin(_ point: NSPoint) {
+        let changed = point != frame.origin
+        super.setFrameOrigin(point)
+        if changed { moved?(false) }
+    }
+    var passThroughBackground = false
+    var ignoreHits = false
+    let takesHits: Bool
+    var usesFlippedCoordinates = true
+    var accepts: ((CGPoint) -> Bool)?
+    package weak var field: LoomSlotField?
+    var press: ((NSEvent) -> Void)?
+    var zoom: ((NSEvent) -> Bool)?
+    private var pointer: LoomSlotPointer {
+        LoomSlotPointer(field: field != nil, fieldScrolls: field?.onScroll != nil, presses: press != nil, releases: surface?.release != nil, blocksScroll: surface?.blocksScroll == true)
+    }
+    package override func mouseDown(with event: NSEvent) {
+        switch pointer.press {
+        case .field: field?.mouseDown(at: convert(event.locationInWindow, from: nil))
+        case .slot: press?(event)
+        case .next: super.mouseDown(with: event)
+        case .nobody: break
+        }
+    }
+    package override func mouseUp(with event: NSEvent) {
+        switch pointer.release {
+        case .field: field?.mouseUp(at: convert(event.locationInWindow, from: nil))
+        case .slot: surface?.release?(event)
+        case .next: super.mouseUp(with: event)
+        case .nobody: break
+        }
+    }
+    package override func scrollWheel(with event: NSEvent) {
+        switch pointer.scroll {
+        case .field: field?.onScroll?(event)
+        case .next: super.scrollWheel(with: event)
+        case .slot, .nobody: break
+        }
+    }
+    package override func accessibilityChildren() -> [Any]? {
+        field?.accessibilityChildren(parent: self) ?? super.accessibilityChildren()
+    }
+    package override func magnify(with event: NSEvent) {
+        if zoom?(event) != true { super.magnify(with: event) }
+    }
+    private var mirror = LoomSlotMirror.none
+
+    init(_ content: NSView?, takesHits: Bool) {
+        self.content = content
+        self.takesHits = takesHits
+        super.init(frame: content?.frame ?? .zero)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        if let content {
+            content.frame = bounds
+            addSubview(content)
+        }
+    }
+
+    package required init?(coder: NSCoder) { fatalError() }
+
+    package override var isFlipped: Bool { usesFlippedCoordinates }
+    package override var wantsUpdateLayer: Bool { true }
+    package override func hitTest(_ point: NSPoint) -> NSView? {
+        LoomSlotHit<NSView>(ignored: ignoreHits || surface?.passive == true, takesHits: takesHits, passesBackground: passThroughBackground, accepts: accepts, route: surface?.route)
+            .target(in: self, at: point) { super.hitTest($0) }
+    }
+
+    package override func setFrameSize(_ newSize: NSSize) {
+        let previous = frame.size
+        super.setFrameSize(newSize)
+        if previous != newSize { surface?.resize(from: previous) }
+        resized?(newSize)
+        if let content, content.frame != bounds { content.frame = bounds }
+        applyMirror()
+    }
+
+    package override func updateLayer() {
+        super.updateLayer()
+        applyMirror()
+    }
+
+    package func setMirror(_ value: CGPoint) {
+        let value = LoomSlotMirror(x: value.x, y: value.y)
+        guard value != mirror else { return }
+        mirror = value
+        applyMirror()
+    }
+
+    private func applyMirror() {
+        guard let layer else { return }
+        let transform = CATransform3D(mirror.transform(size: bounds.size, anchor: layer.anchorPoint))
+        guard !CATransform3DEqualToTransform(layer.sublayerTransform, transform) else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.sublayerTransform = transform
+        CATransaction.commit()
+    }
+}
+
+open class LoomLayerSlot {
+    package let slotView: LoomNativeContainerView
+    public var view: NSView { slotView }
+    package var passThroughBackground: Bool {
+        get { slotView.passThroughBackground }
+        set { slotView.passThroughBackground = newValue }
+    }
+    package var ignoreHits: Bool {
+        get { slotView.ignoreHits }
+        set { slotView.ignoreHits = newValue }
+    }
+
+    package func bind(_ field: LoomSlotField) {
+        slotView.field = field
+        slotView.setAccessibilityElement(false)
+    }
+
+    public func interaction(accepts: @escaping (CGPoint) -> Bool, press: @escaping (NSEvent) -> Void, zoom: @escaping (NSEvent) -> Bool) {
+        slotView.accepts = accepts
+        slotView.press = press
+        slotView.zoom = zoom
+    }
+
+    public var onResize: ((CGSize) -> Void)? {
+        get { slotView.resized }
+        set { slotView.resized = newValue }
+    }
+    public var onMove: ((Bool) -> Void)? {
+        get { slotView.moved }
+        set { slotView.moved = newValue }
+    }
+
+    public init(content: NSView? = nil, flipped: Bool = true, interactive: Bool = false) {
+        slotView = LoomNativeContainerView(content, takesHits: interactive)
+        slotView.usesFlippedCoordinates = flipped
+    }
+}
+
+private final class LoomExitMonitor: LoomEventMonitor {
+    private weak var target: NSView?
+    private let area: NSTrackingArea
+
+    init(_ target: NSView, owner: NSView) {
+        self.target = target
+        area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .inVisibleRect, .activeInKeyWindow], owner: owner, userInfo: nil)
+        target.addTrackingArea(area)
+    }
+
+    func cancel() { target?.removeTrackingArea(area) }
+}
+
+open class LoomPresentationSlot: LoomLayerSlot {
+    open var retainWhilePresented: Bool { false }
+    open var passive: Bool { false }
+    open var blocksScroll: Bool { false }
+    public var moved: ((NSEvent) -> Void)?
+    public var exited: ((NSEvent) -> Void)?
+    public var cursor: (() -> Void)?
+    public var release: ((NSEvent) -> Void)?
+    public var press: ((NSEvent) -> Void)? {
+        get { slotView.press }
+        set { slotView.press = newValue }
+    }
+    public var frame: CGRect {
+        get { view.frame }
+        set { view.frame = newValue }
+    }
+    public var bounds: CGRect { view.bounds }
+    public var layer: CALayer? { view.layer }
+    public var window: NSWindow? { view.window }
+
+    public init(frame: CGRect) {
+        super.init(interactive: true)
+        view.frame = frame
+        view.setAccessibilityElement(false)
+        slotView.surface = self
+    }
+
+    package func trackExit(of target: NSView) -> LoomEventMonitor { LoomExitMonitor(target, owner: view) }
+    open func resize(from previous: CGSize) {}
+    public var route: ((NSView, CGPoint) -> NSView?)?
+}
 
 public enum LoomColorPickerPalette {
     private static func deviceColor(_ value: UInt32, alpha: CGFloat) -> NSColor {
@@ -31,9 +267,22 @@ public enum LoomColorPickerPalette {
         NSColor(white: brightness, alpha: 1).cgColor
     }
 
+    package static let cardShade = NSColor(red: 0, green: 0x3a / 255.0, blue: 0x80 / 255.0, alpha: 1).cgColor
+
+    package static func darkened(_ color: CGColor, by factor: CGFloat) -> CGColor {
+        let color = (NSColor(cgColor: color) ?? .black).usingColorSpace(.deviceRGB) ?? .black
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        color.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        return NSColor(hue: h, saturation: s, brightness: max(0, min(1, b * factor)), alpha: a).cgColor
+    }
+
     public static var white: CGColor { NSColor.white.cgColor }
     public static var black: CGColor { NSColor.black.cgColor }
     public static var clear: CGColor { NSColor.clear.cgColor }
+}
+
+public enum LoomMainScreen {
+    public static var scale: CGFloat? { NSScreen.main?.backingScaleFactor }
 }
 
 public enum LoomMotionPreferences {
@@ -44,6 +293,55 @@ public enum LoomMotionPreferences {
 
 public extension LoomHost {
     var appKitView: NSView? { self as? NSView }
+
+    func move(to frame: CGRect, duration: TimeInterval, timing: CAMediaTimingFunction) {
+        guard duration > 0, let view = appKitView else { self.frame = frame; return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration
+            context.timingFunction = timing
+            view.animator().frame = frame
+        }
+    }
+
+    func postLayoutChange(focusing element: Any? = nil) {
+        guard let element else { return NSAccessibility.post(element: self, notification: .layoutChanged) }
+        NSAccessibility.post(element: self, notification: .layoutChanged, userInfo: [.uiElements: [element]])
+    }
+
+    var displayScopeAnchor: AnyObject? {
+        guard let view = appKitView, let window = view.window else { return nil }
+        var anchor: AnyObject = window
+        var current: NSView? = view
+        while let candidate = current {
+            if candidate is NSScrollView {
+                anchor = candidate
+            }
+            current = candidate.superview
+        }
+        return anchor
+    }
+}
+
+public extension LoomInputEvent {
+    var appKitEvent: NSEvent? { self as? NSEvent }
+}
+
+package extension LoomAccessibilityAction {
+    var appKitAction: NSAccessibilityCustomAction { NSAccessibilityCustomAction(name: name, handler: handler) }
+}
+
+package extension NSView {
+    func embeddedInHost(drawsOutsideFrame: Bool) -> LoomHost {
+        let host = NSView()
+        frame = host.bounds
+        autoresizingMask = [.width, .height]
+        host.addSubview(self)
+        if drawsOutsideFrame, #available(macOS 14.0, *) {
+            host.clipsToBounds = false
+            clipsToBounds = false
+        }
+        return host
+    }
 }
 
 public extension LoomHostLayer {
@@ -85,6 +383,7 @@ public enum LoomGrabCursor {
 public enum LoomApplicationFocus {
     public static let gained = [NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification]
     public static let lost = [NSApplication.didResignActiveNotification, NSWindow.didResignKeyNotification]
+    public static let activityChanges = [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification]
     public static var isActive: Bool { NSApp?.isActive == true }
 }
 
@@ -199,4 +498,12 @@ public final class LoomDeformableShape {
         path.closeSubpath()
         return path
     }
+}
+
+extension CALayer {
+    package var isHostFlipped: Bool? { (delegate as? NSView)?.isFlipped }
+}
+
+extension LoomFont {
+    package func width(of text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: self]).width }
 }

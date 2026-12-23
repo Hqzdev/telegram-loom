@@ -155,6 +155,33 @@ final class ChartTests: XCTestCase {
         XCTAssertEqual(events, ["zoom 1704412800 4"])
     }
 
+    func testClickingTheTooltipOpensTheDayItNames() throws {
+        let screen = try open(chart: ["zoomable: true"])
+        screen.move(CGPoint(x: 200, y: 100), held: false)
+        screen.frame(size, scale: 1, time: 1)
+        let chart = ChartState.of(try XCTUnwrap(screen.runtime.root.children.first { $0.kind == .chart }))
+        let tooltip = try XCTUnwrap(chart.tooltip), point = CGPoint(x: tooltip.minX + 4, y: tooltip.midY)
+        XCTAssertLessThan(point.x, 150)
+        screen.move(point, held: false)
+        tap(screen, point)
+        XCTAssertEqual(events, ["zoom 1704240000 2"])
+        events = []
+        screen.frame(size, scale: 1, time: 2)
+        screen.move(CGPoint(x: 384, y: 300), held: false)
+        screen.frame(size, scale: 1, time: 3)
+        XCTAssertNil(chart.tooltip)
+        tap(screen, point)
+        XCTAssertNotEqual(events, ["zoom 1704240000 2"])
+    }
+
+    func testALoadingOrFailedChartTakesNoClicks() throws {
+        for reason in ["loading: true", "error: \"No data\""] {
+            let screen = try open(chart: ["zoomable: true", reason])
+            tap(screen, CGPoint(x: 200, y: 100))
+            XCTAssertEqual(events, [], reason)
+        }
+    }
+
     func testClickingAnyPartOfABarZoomsIntoThatBar() throws {
         for type in ["bars", "stackedBars"] {
             let screen = try open(type: type, count: 7, chart: ["zoomable: true"])
@@ -271,7 +298,7 @@ final class ChartTests: XCTestCase {
             ChartSeries(id: "y1", name: "Left", color: nil, darkColor: nil, values: [10, 30, 90, 20, 50, 40, 60])
         ])
         for type in [ChartType.bars, .stackedBars] {
-            let plane = ChartPlane(data, type, size: CGSize(width: 368, height: 175), range: 0...1, left: 0...200, right: nil, weights: [1, 1])
+            let plane = ChartPlane(data, type, size: CGSize(width: 368, height: 175), scale: 2, range: 0...1, left: 0...200, right: nil, weights: [1, 1])
             let rects = plane.shapes(ChartShapes()).flatMap { shape -> [CGRect] in
                 guard case let .bars(rects) = shape.path else { return [] }
                 return rects
@@ -291,7 +318,7 @@ final class ChartTests: XCTestCase {
             ChartSeries(id: "y0", name: "Joined", color: nil, darkColor: nil, values: [40, 80, 60]),
             ChartSeries(id: "y1", name: "Left", color: nil, darkColor: nil, values: [10, 30, 90])
         ])
-        let plane = ChartPlane(data, .bars, size: CGSize(width: 300, height: 100), range: 0...1, left: 0...100, right: nil, weights: [1, 1])
+        let plane = ChartPlane(data, .bars, size: CGSize(width: 300, height: 100), scale: 2, range: 0...1, left: 0...100, right: nil, weights: [1, 1])
         let layout = ChartShapes(), plain = plane.shapes(layout), hovered = plane.shapes(layout, hovered: 1)
         XCTAssertEqual(plain.map(\.path), hovered.map(\.path))
         XCTAssertEqual(plain.compactMap(\.highlight), [])

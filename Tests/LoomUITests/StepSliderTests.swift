@@ -87,6 +87,22 @@ final class StepSliderTests: XCTestCase {
         XCTAssertEqual(layer.thumb.borderColor, view.theme.color(nil, default: "separator"))
     }
 
+    func testTitlesAreDrawnAgainWhenStepsReturnAfterBeingEmpty() throws {
+        let (view, _, layer) = try makeView(source: """
+        state items = ["1h", "1d"]
+        VStack {
+            StepSlider(value: 0, steps: items).fillWidth().id("slider")
+        }.frame(width: 400)
+        """)
+        XCTAssertEqual(layer.titleLayers.count, 2)
+        view.runtime.set("items", .list([]))
+        view.updateNow()
+        view.runtime.set("items", .list([.string("1h"), .string("1d")]))
+        view.updateNow()
+        XCTAssertEqual(layer.titleLayers.count, 2)
+        XCTAssertTrue(layer.titleLayers.allSatisfy { $0.contents != nil })
+    }
+
     func testUntitledStepsAreFortyPointsAndMarkersInsetTheLine() throws {
         let (_, e, layer) = try makeView(value: 0, steps: "[[\"label\": \"11\"], [\"label\": \"12\"], [\"label\": \"13\"]]", markers: "[11, 15]")
         XCTAssertEqual(e.frame.height, 40)
@@ -343,11 +359,11 @@ final class StepSliderTests: XCTestCase {
         XCTAssertEqual(view.accessibilityRole(for: e), .slider)
         let info = view.accessibilityInfo(for: e, prefix: "")
         XCTAssertEqual(info.label, "1 hour \u{2013} 1 week")
-        XCTAssertEqual(info.value as? String, "1 day")
+        XCTAssertEqual(info.value, .text("1 day"))
         XCTAssertTrue(view.step(e, up: true))
         view.updateNow()
         XCTAssertEqual(view.runtime.value(of: "v"), .int(2))
-        XCTAssertEqual(view.accessibilityInfo(for: e, prefix: "").value as? String, "1 week")
+        XCTAssertEqual(view.accessibilityInfo(for: e, prefix: "").value, .text("1 week"))
         XCTAssertFalse(view.step(e, up: true))
         XCTAssertTrue(view.step(e, up: false))
         view.updateNow()

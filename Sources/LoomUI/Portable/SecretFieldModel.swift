@@ -46,10 +46,6 @@ public final class LoomSecretField {
     }
 }
 
-protocol LoomSecretTextHost: LoomHost, LoomFocusTarget {
-    var stringValue: String { get set }
-}
-
 final class LoomFieldSecretInput: LoomSecretHolder {
     let field: LoomSecretTextHost
     private let submit: (String) -> Void
@@ -64,4 +60,20 @@ final class LoomFieldSecretInput: LoomSecretHolder {
     func setSecretText(_ text: String) { field.stringValue = text }
 
     func submitSecretText() { submit(field.stringValue) }
+}
+
+enum LoomSecretText {
+    static func change(_ name: String, in root: Element, stored: @autoclosure () -> Bool, reshape: (Element) -> Void) -> Bool {
+        guard !name.isEmpty, stored() else { return false }
+        var isShown = false
+        func refresh(_ e: Element) {
+            guard e.kind == .text, e.style.secretText == name else { return }
+            e.textStamp = .max
+            reshape(e)
+            isShown = true
+        }
+        refresh(root)
+        root.forEachDescendant(refresh)
+        return isShown
+    }
 }

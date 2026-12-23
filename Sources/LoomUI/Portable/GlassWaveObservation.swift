@@ -1,16 +1,21 @@
 import Foundation
+import LoomCore
 
 final class LoomGlassWaveObservation {
-    private let observers: [(NotificationCenter, NSObjectProtocol)]
+    private let center: NotificationCenter
+    private let observers: [NSObjectProtocol]
+    private let motion: LoomEventMonitor
 
-    init(sources: [(NotificationCenter, Notification.Name)], refresh: @escaping () -> Void) {
-        observers = sources.map { center, name in
-            let token = center.addObserver(forName: name, object: nil, queue: .main) { _ in refresh() }
-            return (center, token)
+    init(center: NotificationCenter, activity: [Notification.Name], motion: LoomEventMonitor, refresh: @escaping () -> Void) {
+        self.center = center
+        self.motion = motion
+        observers = activity.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { _ in refresh() }
         }
     }
 
     deinit {
-        for (center, token) in observers { center.removeObserver(token) }
+        observers.forEach(center.removeObserver)
+        motion.cancel()
     }
 }

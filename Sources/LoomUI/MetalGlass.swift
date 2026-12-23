@@ -815,33 +815,29 @@ struct LoomMetalGlassTargets {
         }
     }
 
-    private var surfaces: [IOSurface] = []
-    private var spaceName: String?
-    var next = 0
+    private var ring = LoomSurfaceRing<IOSurface>()
+    var next: Int {
+        get { ring.next }
+        set { ring.next = newValue }
+    }
 
     mutating func clear() {
-        surfaces = []
+        ring.clear()
     }
 
     @available(macOS 10.14, *)
     mutating func texture(for plan: LoomMetalGlassGroup.Plan, on device: MTLDevice, space: LoomMetalGlassSpace? = nil, resetOnResize: Bool = true) -> MTLTexture? {
         let width = plan.width, height = plan.height
-        if surfaces.count < 3 || surfaces[0].width != width || surfaces[0].height != height || spaceName != space?.name {
-            surfaces = (0..<3).compactMap { _ in
-                let colorSpace = space.map { $0.cgSpace.copyPropertyList() } ?? LoomShaders.stillColorSpace
-                return LoomShaders.shared.makeStillTarget(width: width, height: height, space: colorSpace)?.0
-            }
-            spaceName = space?.name
-            if resetOnResize { next = 0 }
-        }
-        guard surfaces.count == 3 else { return nil }
-        return device.makeTexture(descriptor: LoomMetalGlassPipelines.surfaceDescriptor(width, height), iosurface: surfaces[next], plane: 0)
+        let surface = ring.current(space: space?.name, restarts: resetOnResize, fits: { $0.width == width && $0.height == height }, make: {
+            let colorSpace = space.map { $0.cgSpace.copyPropertyList() } ?? LoomShaders.stillColorSpace
+            return LoomShaders.shared.makeStillTarget(width: width, height: height, space: colorSpace)?.0
+        })
+        guard let surface else { return nil }
+        return device.makeTexture(descriptor: LoomMetalGlassPipelines.surfaceDescriptor(width, height), iosurface: surface, plane: 0)
     }
 
     mutating func advance() -> Frame {
-        let frame = Frame(surface: surfaces[next])
-        next = (next + 1) % surfaces.count
-        return frame
+        Frame(surface: ring.advance())
     }
 }
 
@@ -876,44 +872,29 @@ struct LoomMetalGlassWeak {
     init(_ g: LoomMetalGlass) { glass = g }
 }
 
-final class LoomMetalGlassBoard {
-    var groups: [ObjectIdentifier: LoomMetalGlassGroup] = [:]
-    var controls: [ObjectIdentifier: LoomGlassSegmentedControl] = [:]
-    var scheduled = false
-    var stopFrames: (() -> Void)?
-    var watch = MetalGlassFrameWatch()
-    var idleFrames: Int { watch.idleFrames }
-    var busy = false
-    var observers: [NSObjectProtocol] = []
-    private(set) var passes = 0
-    private(set) var lastPassSeconds = 0.0
-    private(set) var lastHashSeconds = 0.0
+typealias LoomMetalGlassBoard = LoomGlassBoard<LoomMetalGlassGroup, LoomGlassSegmentedControl>
 
-    var isEmpty: Bool { groups.isEmpty && controls.isEmpty }
+extension LoomMetalGlassGroup: LoomGlassBoardMember {
+    var isMounted: Bool { owner != nil && !current.isEmpty }
+    var isBusy: Bool { lastActive || current.contains { $0.pressLink != nil } }
 
-    func register(_ g: LoomMetalGlassGroup, owner: CALayer) {
-        groups[ObjectIdentifier(owner)] = g
+    func follow(keyWindow: Bool) -> Bool {
+        var changed = false
+        for glass in current where glass.look.keyWindow != keyWindow {
+            glass.look.keyWindow = keyWindow
+            changed = true
+        }
+        return changed
     }
+}
 
-    func drop(owner: CALayer) {
-        groups[ObjectIdentifier(owner)] = nil
-    }
+extension LoomGlassSegmentedControl: LoomGlassBoardMember {
+    var isMounted: Bool { host?.superlayer != nil }
 
-    func register(control: LoomGlassSegmentedControl, owner: CALayer) {
-        controls[ObjectIdentifier(owner)] = control
-    }
-
-    func drop(control owner: CALayer) {
-        controls[ObjectIdentifier(owner)] = nil
-    }
-
-    func record(pass seconds: Double) {
-        passes += 1
-        lastPassSeconds = seconds
-    }
-
-    func record(hash seconds: Double) {
-        lastHashSeconds = seconds
+    func follow(keyWindow: Bool) -> Bool {
+        guard key != keyWindow else { return false }
+        key = keyWindow
+        return true
     }
 }
 
@@ -1211,18 +1192,15 @@ final class LoomMetalGlassPipelines {
     }
 
     func field(_ path: CGPath, rect: CGRect, scale: Double, distances: (zero: Double, one: Double)? = nil, dark: Bool = false, commandBuffer cb: MTLCommandBuffer) -> MTLTexture? {
-        guard let (w, h) = MetalGlassPathSDF.pixelSize(width: Double(rect.width), height: Double(rect.height), scale: scale) else { return nil }
-        let box = path.boundingBoxOfPath
-        let m = Double(min(box.width, box.height))
-        let distances = distances ?? (MetalGlassPathSDF.margin(m: m, dark: dark), -m / 2)
-        let key = "\(box.minX)/\(box.minY)/\(box.width)/\(box.height)/\(rect.minX)/\(rect.minY)/\(w)x\(h)/\(scale)/\(distances)"
-        if let t = fields[key]?.first(where: { $0.path == path })?.texture { return t }
+        guard let plan = MetalGlassFieldPlan(rect: rect, scale: scale, bounds: path.boundingBoxOfPath, distances: distances, dark: dark) else { return nil }
+        let w = plan.width, h = plan.height
+        if let t = fields[plan.cacheKey]?.first(where: { $0.path == path })?.texture { return t }
         let od = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
         od.usage = [.shaderRead, .renderTarget]
         od.storageMode = .private
         guard let out = device.makeTexture(descriptor: od), let dist = cached("field.dist", w, h, .r32Float),
               let tmp = cached("field.tmp", w, h, .r16Float), let blurred = cached("field.blur", w, h, .r16Float) else { return nil }
-        if let outline = MetalGlassPathSDF.segments(LoomMetalGlassPipelines.steps(path, rect: rect)), MetalGlassPathSDF.affordable(width: w, height: h, segments: outline.count / 4),
+        if let outline = MetalGlassPathSDF.segments(LoomMetalGlassPipelines.steps(path, rect: rect)), plan.allowsAnalyticPath(segmentCount: outline.count / 4),
            let buffer = device.makeBuffer(bytes: outline, length: outline.count * 4, options: .storageModeShared) {
             guard fieldPass(cb, "sdf_gen_path", into: dist, textures: [], floats: [Float(1 / scale), Float(outline.count / 4)], buffer: buffer) else { return nil }
         } else if !flood(path, rect: rect, scale: scale, width: w, height: h, into: dist, commandBuffer: cb) {
@@ -1231,10 +1209,10 @@ final class LoomMetalGlassPipelines {
         let sigma = Float(MetalGlassPathSDF.normalSigmaPixels)
         guard fieldPass(cb, "sdf_gen_blur", into: tmp, textures: [dist], floats: [1, 0, sigma]),
               fieldPass(cb, "sdf_gen_blur", into: blurred, textures: [tmp], floats: [0, 1, sigma]),
-              fieldPass(cb, "sdf_gen_gradients", into: out, textures: [dist, blurred], floats: [1, 0, 1, 0, Float(distances.zero), Float(distances.one)]) else { return nil }
+              fieldPass(cb, "sdf_gen_gradients", into: out, textures: [dist, blurred], floats: [1, 0, 1, 0, Float(plan.distances.zero), Float(plan.distances.one)]) else { return nil }
         let held = fields.values.joined().reduce((count: 0, pixels: 0)) { ($0.count + 1, $0.pixels + $1.texture.width * $1.texture.height) }
-        if held.count >= MetalGlassPathSDF.cachedFields || held.pixels + w * h > MetalGlassPathSDF.cachedFieldPixels { fields.removeAll() }
-        fields[key, default: []].append((path, out))
+        if plan.shouldClearCache(heldFields: held.count, heldPixels: held.pixels) { fields.removeAll() }
+        fields[plan.cacheKey, default: []].append((path, out))
         return out
     }
 
@@ -1785,11 +1763,10 @@ extension Renderer {
     }
 
     func scheduleMetalGlass() {
-        guard !metalGlass.scheduled else { return }
-        metalGlass.scheduled = true
+        guard metalGlass.schedule() else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.metalGlass.scheduled = false
+            self.metalGlass.startScheduled()
             self.drawMetalGlass(still: LoomMetalGlass.stills)
         }
         watchMetalGlass()
@@ -1805,7 +1782,7 @@ extension Renderer {
             let center = NotificationCenter.default
             for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification] {
                 metalGlass.observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
-                    guard let self, let w = note.object as? NSWindow, w === self.hostView?.window else { return }
+                    guard let self, let w = note.object as? NSWindow, w === self.hostView?.owningWindow else { return }
                     self.refreshMetalGlassKeyState()
                 })
             }
@@ -1831,22 +1808,12 @@ extension Renderer {
     }
 
     var metalGlassKeyWindow: Bool {
-        guard let w = hostView?.window else { return true }
+        guard let w = hostView?.appKitView?.window else { return true }
         return w.isKeyWindow || w.isMainWindow
     }
 
     private func refreshMetalGlassKeyState() {
-        let key = metalGlassKeyWindow
-        for c in metalGlass.controls.values where c.key != key {
-            c.key = key
-            c.dirty = true
-        }
-        for g in metalGlass.groups.values {
-            for m in g.current where m.look.keyWindow != key {
-                m.look.keyWindow = key
-                g.dirty = true
-            }
-        }
+        metalGlass.follow(keyWindow: metalGlassKeyWindow)
         scheduleMetalGlass()
     }
 
@@ -1866,7 +1833,7 @@ extension Renderer {
     }
 
     func metalGlassSpace(still: Bool) -> LoomMetalGlassSpace {
-        LoomMetalGlassSpace.of(LoomMetalGlass.workingSpace ?? (still ? nil : hostView?.window?.colorSpace?.cgColorSpace))
+        LoomMetalGlassSpace.of(LoomMetalGlass.workingSpace ?? (still ? nil : hostView?.appKitView?.window?.colorSpace?.cgColorSpace))
     }
 
     func drawMetalControl(_ c: LoomGlassSegmentedControl?) {
@@ -1883,53 +1850,15 @@ extension Renderer {
         let background = theme.color(nil, default: "background")
         let space = metalGlassSpace(still: still)
         let skipped = metalGlassSkipped()
-        if !still {
-            let key = metalGlassKeyWindow
-            for g in metalGlass.groups.values {
-                for m in g.current where m.look.keyWindow != key {
-                    m.look.keyWindow = key
-                    g.dirty = true
-                }
-            }
-            for c in metalGlass.controls.values where c.key != key {
-                c.key = key
-                c.dirty = true
-            }
-        }
-        var order: [ObjectIdentifier: Int] = [:]
-        var index = 0
-        func number(_ l: CALayer) {
-            order[ObjectIdentifier(l)] = index
-            index += 1
-            for c in l.sublayers ?? [] { number(c) }
-        }
-        if metalGlass.groups.count > 1 { number(root) }
-        var drawn = 0
-        var busy = false
-        let groups = metalGlass.groups.sorted { (order[$0.key] ?? Int.max) < (order[$1.key] ?? Int.max) }
-        let batch = still || !LoomMetalGlass.sharesCaptures ? nil : LoomMetalGlassBatch(groups.map { $0.value }, root: root, scale: scale, background: background, space: space, skipped: skipped)
-        for (id, g) in groups {
-            guard g.owner != nil, !g.current.isEmpty else {
-                g.unmount()
-                metalGlass.groups[id] = nil
-                continue
-            }
-            if g.draw(root: root, scale: scale, background: background, space: space, skipped: skipped, still: still,
-                      batch: batch?.contains(g) == true ? batch : nil) { drawn += 1 }
-            busy = busy || g.lastActive || g.current.contains { $0.pressLink != nil }
-        }
-        batch?.commit()
-        for (id, c) in metalGlass.controls {
-            guard c.host?.superlayer != nil else {
-                c.unmount()
-                metalGlass.controls[id] = nil
-                continue
-            }
-            if c.draw(root: root, scale: scale, background: background, space: space, skipped: skipped, still: still) { drawn += 1 }
-            busy = busy || c.isBusy
-        }
-        metalGlass.busy = busy
-        if drawn > 0 { metalGlass.record(pass: CACurrentMediaTime() - start) } else { metalGlass.record(hash: CACurrentMediaTime() - start) }
+        if !still { metalGlass.follow(keyWindow: metalGlassKeyWindow) }
+        let groups = metalGlass.ordered(from: root) { $0.sublayers }
+        let batch = still || !LoomMetalGlass.sharesCaptures ? nil : LoomMetalGlassBatch(groups.map(\.group), root: root, scale: scale, background: background, space: space, skipped: skipped)
+        let drawn = metalGlass.draw(groups, group: {
+            $0.draw(root: root, scale: scale, background: background, space: space, skipped: skipped, still: still, batch: batch?.contains($0) == true ? batch : nil)
+        }, commit: { batch?.commit() }, control: {
+            $0.draw(root: root, scale: scale, background: background, space: space, skipped: skipped, still: still)
+        })
+        metalGlass.record(drawn: drawn, seconds: CACurrentMediaTime() - start)
         return drawn
     }
 }

@@ -1,37 +1,35 @@
 import XCTest
+import LoomCore
 @testable import LoomUI
 
 final class GlassWaveObservationTests: XCTestCase {
-    func testOnlyRegisteredCenterAndNamePairsRefresh() {
-        let app = NotificationCenter()
-        let display = NotificationCenter()
-        let active = Notification.Name("active")
-        let motion = Notification.Name("motion")
-        var count = 0
-        let observation = LoomGlassWaveObservation(sources: [(app, active), (display, motion)]) { count += 1 }
-        withExtendedLifetime(observation) {
-            app.post(name: motion, object: nil)
-            display.post(name: active, object: nil)
-            XCTAssertEqual(count, 0)
-            app.post(name: active, object: nil)
-            display.post(name: motion, object: nil)
-            XCTAssertEqual(count, 2)
-        }
+    private final class Monitor: LoomEventMonitor {
+        private(set) var cancellations = 0
+
+        func cancel() { cancellations += 1 }
     }
 
     func testReleasingOneWaveLeavesTheOtherSubscribed() {
         let center = NotificationCenter()
-        let change = Notification.Name("change")
-        var first = 0
-        var second = 0
-        let remaining = LoomGlassWaveObservation(sources: [(center, change)]) { second += 1 }
-        withExtendedLifetime(remaining) {
-            withExtendedLifetime(LoomGlassWaveObservation(sources: [(center, change)]) { first += 1 }) {
-                center.post(name: change, object: nil)
-            }
-            center.post(name: change, object: nil)
+        let activity = [Notification.Name("active"), Notification.Name("inactive")]
+        let first = Monitor()
+        let second = Monitor()
+        var refreshes = 0
+        func observe(_ monitor: Monitor) -> LoomGlassWaveObservation {
+            LoomGlassWaveObservation(center: center, activity: activity, motion: monitor) { refreshes += 1 }
         }
-        XCTAssertEqual(first, 1)
-        XCTAssertEqual(second, 2)
+        withExtendedLifetime(observe(second)) {
+            withExtendedLifetime(observe(first)) {
+                center.post(name: activity[0], object: nil)
+                XCTAssertEqual(refreshes, 2)
+            }
+            XCTAssertEqual(first.cancellations, 1)
+            XCTAssertEqual(second.cancellations, 0)
+            center.post(name: activity[1], object: nil)
+            XCTAssertEqual(refreshes, 3)
+        }
+        XCTAssertEqual(second.cancellations, 1)
+        center.post(name: activity[0], object: nil)
+        XCTAssertEqual(refreshes, 3)
     }
 }

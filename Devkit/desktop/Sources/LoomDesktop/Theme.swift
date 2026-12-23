@@ -47,7 +47,8 @@ struct Ink: Hashable {
 
     func shaded(_ k: Double) -> Ink { Ink(ColorRef.scaledBrightness(components, k)) }
     func mixedPremultiplied(_ o: Ink, _ t: Double) -> Ink { Ink(ColorRef.mixedComponents(components, o.components, t)) }
-    func mixedHSB(_ o: Ink, _ t: Double) -> Ink { Ink(ColorRef.mixedHSBComponents(components, o.components, t)) }
+    func blended(_ o: Ink, _ t: Double) -> Ink { Ink(ColorRef.blendedComponents(components, o.components, t)) }
+    func blendedHSB(_ o: Ink, _ t: Double) -> Ink { Ink(ColorRef.blendedHSBComponents(components, o.components, t)) }
 }
 
 struct Face: Hashable {
@@ -147,30 +148,6 @@ struct Palette {
     func ink(_ ref: ColorRef?, _ fallback: String) -> Ink { ref.flatMap(resolve) ?? colors[fallback] ?? Ink(0, 0, 0) }
     func ink(_ ref: ColorRef?) -> Ink? { ref.flatMap(resolve) }
 
-    private func resolve(_ ref: ColorRef) -> Ink? {
-        switch ref {
-        case let .token(name):
-            if let known = colors[name] { return known }
-            if let shade = ColorRef.shadedToken(name) { return colors[shade.base]?.shaded(shade.factor) }
-            Log.missing("color", name)
-            return nil
-        case let .rgba(v): return Ink(rgba: v)
-        case let .themed(light, dark): return resolve(isDark ? dark : light)
-        case let .alpha(base, k): return resolve(base)?.faded(k)
-        case let .fixed(base, k): return resolve(base)?.opaque(k)
-        case let .shade(base, k): return resolve(base)?.shaded(k)
-        case let .mix(a, b, t):
-            guard let x = resolve(a), let y = resolve(b) else { return nil }
-            return x.mixedPremultiplied(y, t)
-        case let .mixColors(a, b, t):
-            guard let x = resolve(a), let y = resolve(b) else { return nil }
-            return x.mixed(y, t)
-        case let .mixHSB(a, b, t):
-            guard let x = resolve(a), let y = resolve(b) else { return nil }
-            return x.mixedHSB(y, t)
-        }
-    }
-
     var identity: Int {
         var hasher = Hasher()
         hasher.combine(isDark)
@@ -228,6 +205,18 @@ struct Palette {
         }
         return face
     }
+}
+
+extension Palette: LoomColorLookup {
+    func named(_ token: String) -> Ink? { colors[token] }
+    func literal(_ rgba: UInt32) -> Ink { Ink(rgba: rgba) }
+    func faded(_ color: Ink, by opacity: Double) -> Ink { color.faded(opacity) }
+    func opaque(_ color: Ink, alpha: Double) -> Ink { color.opaque(alpha) }
+    func shaded(_ color: Ink, by factor: Double) -> Ink? { color.shaded(factor) }
+    func mixed(_ from: Ink, _ to: Ink, at fraction: Double) -> Ink? { from.mixedPremultiplied(to, fraction) }
+    func blended(_ from: Ink, _ to: Ink, at fraction: Double) -> Ink? { from.blended(to, fraction) }
+    func blendedHSB(_ from: Ink, _ to: Ink, at fraction: Double) -> Ink? { from.blendedHSB(to, fraction) }
+    func missing(_ token: String) { Log.missing("color", token) }
 }
 
 enum Log {
