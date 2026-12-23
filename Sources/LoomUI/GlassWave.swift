@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import LoomCore
 
 public enum LoomGlassWaves {
@@ -172,8 +172,8 @@ final class LoomGlassWaveMask {
 
 final class GlassWaveLayer: LoomLayer {
     static let colorDuration = LoomGlassWaveRuntimePlan.colorDuration
-    static var isActive: () -> Bool = { NSApp?.isActive ?? false }
-    static var reducesMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    static var isActive: () -> Bool = LoomGlassWaveObservation.isActive
+    static var reducesMotion: () -> Bool = LoomGlassWaveObservation.reducesMotion
 
     weak var frameDriver: LoomFrameDriver?
     private(set) var spec = LoomGlassWaveSpec()
@@ -191,7 +191,7 @@ final class GlassWaveLayer: LoomLayer {
     private var shown: [Float] = []
     private var fade: (from: [Float], elapsed: Double)?
     private var stopFrames: (() -> Void)?
-    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+    private var observation: LoomGlassWaveObservation?
     private var heights: MTLBuffer?
     private(set) var atlas: LoomGlassWaveAtlas?
     private var converted: (palette: [CGColor], space: CGColorSpace, values: [Float])?
@@ -205,7 +205,7 @@ final class GlassWaveLayer: LoomLayer {
     var visible = false {
         didSet {
             guard visible != oldValue else { return }
-            observe(visible)
+            observation = visible ? .observeSystem { [weak self] in self?.refreshFrames() } : nil
             refreshFrames()
             if visible { redraw() } else { releaseSurfaces() }
         }
@@ -213,7 +213,6 @@ final class GlassWaveLayer: LoomLayer {
 
     deinit {
         stopFrames?()
-        for (center, token) in observers { center.removeObserver(token) }
     }
 
     func reset() {
@@ -333,18 +332,6 @@ final class GlassWaveLayer: LoomLayer {
         atlas = nil
         for layer in [content, multiply, backdrop?.mask, backdrop?.displacement] { layer?.contents = nil }
         CATransaction.commit()
-    }
-
-    private func observe(_ on: Bool) {
-        for (center, token) in observers { center.removeObserver(token) }
-        observers = []
-        guard on else { return }
-        func watch(_ center: NotificationCenter, _ name: Notification.Name) {
-            observers.append((center, center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.refreshFrames() }))
-        }
-        watch(.default, NSApplication.didBecomeActiveNotification)
-        watch(.default, NSApplication.didResignActiveNotification)
-        watch(NSWorkspace.shared.notificationCenter, NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)
     }
 
     func refreshFrames() {

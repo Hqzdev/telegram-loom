@@ -316,3 +316,16 @@ public final class LoomSystemHapticPerformer: LoomHapticPerformer {
 enum LoomApplicationActivity {
     static var isActive: Bool { NSApplication.shared.isActive }
 }
+
+extension LoomGlassWaveObservation {
+    static func isActive() -> Bool { NSApp?.isActive ?? false }
+    static func reducesMotion() -> Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    static func observeSystem(refresh: @escaping () -> Void) -> LoomGlassWaveObservation {
+        LoomGlassWaveObservation(sources: [
+            (.default, NSApplication.didBecomeActiveNotification),
+            (.default, NSApplication.didResignActiveNotification),
+            (NSWorkspace.shared.notificationCenter, NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)
+        ], refresh: refresh)
+    }
+}

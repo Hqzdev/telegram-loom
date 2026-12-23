@@ -17,8 +17,8 @@ final class GlassWaveTests: XCTestCase {
     }
 
     override func tearDown() {
-        GlassWaveLayer.isActive = { NSApp?.isActive ?? false }
-        GlassWaveLayer.reducesMotion = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+        GlassWaveLayer.isActive = LoomGlassWaveObservation.isActive
+        GlassWaveLayer.reducesMotion = LoomGlassWaveObservation.reducesMotion
         LoomGlassWaves.enabled = { LoomControlLens.enabled() }
         LoomFrameClock.assumeVisible = false
         super.tearDown()
@@ -323,6 +323,21 @@ final class GlassWaveTests: XCTestCase {
     private func set(_ view: LoomView, _ name: String, _ value: Value) {
         view.runtime.set(name, value)
         view.updateNow()
+    }
+
+    func testSystemObservationFollowsApplicationAndWorkspaceChangesWithoutMetal() {
+        var count = 0
+        func notify() {
+            NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+            NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        }
+        withExtendedLifetime(LoomGlassWaveObservation.observeSystem { count += 1 }) {
+            notify()
+            XCTAssertEqual(count, 3)
+        }
+        notify()
+        XCTAssertEqual(count, 3)
     }
 
     func testFramesStopWhenHiddenInactiveFlatOrUnderReduceMotion() throws {
